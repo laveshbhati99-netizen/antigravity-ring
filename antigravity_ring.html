@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Antigravity Ring — Hand Gesture Control</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700&display=swap');
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: #000;
+    color: #fff;
+    font-family: 'Orbitron', monospace;
+    overflow: hidden;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+  }
+
+  #title {
+    position: absolute;
+    top: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 13px;
+    letter-spacing: 6px;
+    color: rgba(255,255,255,0.3);
+    text-transform: uppercase;
+    z-index: 10;
+  }
+
+  #status {
+    position: absolute;
+    bottom: 24px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 11px;
+    letter-spacing: 3px;
+    color: rgba(255,255,255,0.4);
+    z-index: 10;
+    transition: color 0.5s;
+  }
+
+  #hints {
+    position: absolute;
+    top: 60px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 10px;
+    letter-spacing: 2px;
+    color: rgba(255,255,255,0.2);
+    z-index: 10;
+    text-align: center;
+    line-height: 2;
+  }
+
+  #container {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+  }
+
+  video {
+    position: absolute;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    object-fit: cover;
+    transform: scaleX(-1);
+    opacity: 0.12;
+  }
+
+  canvas {
+    position: absolute;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+  }
+</style>
+</head>
+<body>
+
+<div id="title">ANTIGRAVITY RING</div>
+<div id="hints">
+  INDEX FINGER → ATTRACT &nbsp;|&nbsp; PINCH → GRAB &nbsp;|&nbsp; TWO HANDS → HYPERSPIN
+</div>
+<div id="status">INITIALIZING CAMERA...</div>
+
+<div id="container">
+  <video id="vid" playsinline autoplay muted></video>
+  <canvas id="c"></canvas>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const vid = document.getElementById('vid');
+const statusEl = document.getElementById('status');
+
+let W, H;
+function resize(){
+  W = canvas.width = window.innerWidth;
+  H = canvas.height = window.innerHeight;
+}
+resize();
+window.addEventListener('resize', resize);
+
+// Ring state
+const ring = {
+  x: 0, y: 0,
+  vx: 0, vy: 0,
+  radius: 100,
+  targetRadius: 100,
+  angle: 0,
+  spinSpeed: 0.018,
+  targetSpin: 0.018,
+  hue: 195,
+  targetHue: 195,
+  glowIntensity: 0.5,
+  segments: 48,
+};
+
+let particles = [];
+let handData = [];
+let lastTime = performance.now();
+let frameCount = 0;
+
+function lerp(a, b, t){ return a + (b - a) * t; }
+function dist(a, b){ return Math.hypot(a.x - b.x, a.y - b.y); }
+
+// Particle system
+function spawnParticle(x, y, hue){
+  particles.push({
+    x, y,
+    vx: (Math.random()-0.5)*4,
+    vy: (Math.random()-0.5)*4 - 1,
+    life: 1,
+    size: Math.random()*3+1,
+    hue
+  });
+}
+
+function updateParticles(dt){
+  particles = particles.filter(p => p.life > 0);
+  particles.forEach(p => {
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    p.vy += 0.05 * dt;
+    p.life -= 0.02 * dt;
+    p.vx *= 0.98;
+  });
+}
+
+function drawParticles(){
+  particles.forEach(p => {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI * 2);
+    ctx.fillStyle = `hsla(${p.hue}, 100%, 80%, ${p.life * 0.8})`;
+    ctx.fill();
+  });
+}
+
+function drawRing(x, y, r, angle, hue, spinSpeed, glowIntensity){
+  const segs = ring.segments;
+  const thickness = Math.max(10, r * 0.2);
+
+  // Outer glow
+  for(let gi = 3; gi >= 1; gi--){
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.strokeStyle = `hsla(${hue}, 90%, 65%, ${glowIntensity * 0.06 * gi})`;
+    ctx.lineWidth = thickness + gi * 14;
+    ctx.stroke();
+  }
+
+  // Main ring segments with shimmer
+  for(let i = 0; i < segs; i++){
+    const a1 = angle + (i / segs) * Math.PI * 2;
+    const a2 = angle + ((i + 1) / segs) * Math.PI * 2;
+    const shimmer = (Math.sin(a1 * 3 + angle * 4 + frameCount * 0.03) + 1) * 0.5;
+    const bright = 45 + shimmer * 30;
+    const alpha = 0.6 + shimmer * 0.4;
+
+    ctx.beginPath();
+    ctx.arc(x, y, r, a1, a2);
+    ctx.strokeStyle = `hsla(${hue + shimmer * 40}, 90%, ${bright}%, ${alpha})`;
+    ctx.lineWidth = thickness;
+    ctx.lineCap = 'butt';
+    ctx.stroke();
+  }
+
+  // Inner ring detail
+  ctx.beginPath();
+  ctx.arc(x, y, r - thickness * 0.3, 0, Math.PI * 2);
+  ctx.strokeStyle = `hsla(${hue + 30}, 70%, 80%, 0.15)`;
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(x, y, r + thickness * 0.3, 0, Math.PI * 2);
+  ctx.strokeStyle = `hsla(${hue + 30}, 70%, 80%, 0.1)`;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  // Bright orbs on ring
+  const orbCount = 6;
+  for(let i = 0; i < orbCount; i++){
+    const a = angle * 1.5 + (i / orbCount) * Math.PI * 2;
+    const px = x + Math.cos(a) * r;
+    const py = y + Math.sin(a) * r;
+    const pulse = (Math.sin(frameCount * 0.05 + i * 1.2) + 1) * 0.5;
+
+    ctx.beginPath();
+    ctx.arc(px, py, thickness * 0.45 * (0.7 + pulse * 0.3), 0, Math.PI * 2);
+    ctx.fillStyle = `hsla(${hue + 60}, 100%, 92%, ${0.7 + pulse * 0.3})`;
+    ctx.fill();
+
+    // orb glow
+    ctx.beginPath();
+    ctx.arc(px, py, thickness * 0.8, 0, Math.PI * 2);
+    ctx.fillStyle = `hsla(${hue + 60}, 100%, 80%, ${0.15 * pulse})`;
+    ctx.fill();
+
+    // Spawn particles occasionally
+    if(Math.random() < 0.08 * spinSpeed * 30){
+      spawnParticle(px, py, hue + 60);
+    }
+  }
+
+  // Center crosshair (subtle)
+  ctx.save();
+  ctx.globalAlpha = 0.08;
+  ctx.strokeStyle = `hsl(${hue}, 80%, 70%)`;
+  ctx.lineWidth = 0.5;
+  ctx.beginPath(); ctx.moveTo(x - r*0.3, y); ctx.lineTo(x + r*0.3, y); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x, y - r*0.3); ctx.lineTo(x, y + r*0.3); ctx.stroke();
+  ctx.restore();
+}
+
+function drawHandPoint(fx, fy, label, color){
+  // Ripple
+  ctx.beginPath();
+  ctx.arc(fx, fy, 22 + Math.sin(frameCount*0.1)*4, 0, Math.PI*2);
+  ctx.strokeStyle = color.replace('0.9','0.2');
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(fx, fy, 10, 0, Math.PI*2);
+  ctx.fillStyle = color;
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(fx, fy, 14, 0, Math.PI*2);
+  ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+}
+
+function drawConnectionLine(x1, y1, x2, y2, hue){
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.strokeStyle = `hsla(${hue}, 80%, 70%, 0.25)`;
+  ctx.lineWidth = 1;
+  ctx.setLineDash([4, 6]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+}
+
+function drawBackground(hue){
+  // Subtle radial pulse from ring center
+  const grad = ctx.createRadialGradient(ring.x, ring.y, 0, ring.x, ring.y, ring.radius * 3);
+  grad.addColorStop(0, `hsla(${hue}, 60%, 10%, 0.08)`);
+  grad.addColorStop(1, 'transparent');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+}
+
+function animate(){
+  requestAnimationFrame(animate);
+  const now = performance.now();
+  const dt = Math.min((now - lastTime) / 16, 3);
+  lastTime = now;
+  frameCount++;
+
+  // Fade trail
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.fillRect(0, 0, W, H);
+
+  if(ring.x === 0){ ring.x = W/2; ring.y = H/2; }
+
+  let attracted = false;
+  let pinching = false;
+  let twoHands = handData.length > 1;
+
+  if(handData.length > 0){
+    const lm = handData[0].landmarks;
+    const tip = lm[8];
+    const thumb = lm[4];
+    const fx = (1 - tip.x) * W;
+    const fy = tip.y * H;
+    const tx = (1 - thumb.x) * W;
+    const ty = thumb.y * H;
+
+    const pinchDist = dist({x:fx,y:fy},{x:tx,y:ty});
+    pinching = pinchDist < W * 0.07;
+
+    if(pinching){
+      const midX = (fx + tx) / 2;
+      const midY = (fy + ty) / 2;
+      ring.x = lerp(ring.x, midX, 0.25 * dt);
+      ring.y = lerp(ring.y, midY, 0.25 * dt);
+      ring.targetRadius = Math.max(50, Math.min(200, pinchDist * 1.8 + 50));
+      ring.targetHue = 280;
+      ring.targetSpin = 0.05;
+      ring.glowIntensity = lerp(ring.glowIntensity, 1.0, 0.05);
+      statusEl.textContent = 'PINCHING — DRAG TO MOVE, SPREAD TO RESIZE';
+      statusEl.style.color = 'rgba(180,120,255,0.8)';
+    } else {
+      const dx = fx - ring.x;
+      const dy = fy - ring.y;
+      const d = Math.hypot(dx, dy);
+      if(d < ring.radius + 80){
+        attracted = true;
+        const force = (1 - d/(ring.radius+80)) * 0.12;
+        ring.vx += dx * force * dt;
+        ring.vy += dy * force * dt;
+        ring.targetHue = 120;
+        ring.targetSpin = 0.06;
+        ring.glowIntensity = lerp(ring.glowIntensity, 0.9, 0.05);
+        statusEl.textContent = 'ATTRACTED — FINGER NEAR RING';
+        statusEl.style.color = 'rgba(80,255,150,0.8)';
+      } else {
+        ring.targetHue = 195;
+        ring.targetSpin = 0.018;
+        ring.glowIntensity = lerp(ring.glowIntensity, 0.5, 0.02);
+        statusEl.textContent = 'HAND DETECTED — POINT FINGER AT RING';
+        statusEl.style.color = 'rgba(80,200,255,0.7)';
+      }
+    }
+
+    drawHandPoint(fx, fy, 'INDEX', pinching ? 'rgba(200,140,255,0.95)' : 'rgba(80,220,255,0.9)');
+    if(pinching){
+      drawHandPoint(tx, ty, 'THUMB', 'rgba(255,200,80,0.9)');
+      drawConnectionLine(fx, fy, tx, ty, ring.hue);
+    }
+
+    if(twoHands){
+      const lm2 = handData[1].landmarks;
+      const tip2 = lm2[8];
+      const fx2 = (1 - tip2.x) * W;
+      const fy2 = tip2.y * H;
+      drawHandPoint(fx2, fy2, 'INDEX2', 'rgba(255,80,200,0.9)');
+      ring.targetSpin = 0.14;
+      ring.targetHue = 350;
+      ring.glowIntensity = lerp(ring.glowIntensity, 1.2, 0.05);
+      statusEl.textContent = 'TWO HANDS — HYPERSPIN ACTIVATED';
+      statusEl.style.color = 'rgba(255,80,180,0.9)';
+    }
+  } else {
+    ring.targetHue = 195;
+    ring.targetSpin = 0.018;
+    ring.glowIntensity = lerp(ring.glowIntensity, 0.4, 0.02);
+    statusEl.textContent = 'SHOW YOUR HAND TO CAMERA';
+    statusEl.style.color = 'rgba(255,255,255,0.3)';
+  }
+
+  // Physics
+  if(!pinching){
+    ring.vx *= Math.pow(0.88, dt);
+    ring.vy *= Math.pow(0.88, dt);
+    const floatY = Math.sin(now * 0.0009) * 1.8;
+    const floatX = Math.cos(now * 0.0006) * 0.8;
+    ring.vy += floatY * 0.08 * dt;
+    ring.vx += floatX * 0.04 * dt;
+    ring.x += ring.vx * dt;
+    ring.y += ring.vy * dt;
+    // Soft center pull
+    ring.x = lerp(ring.x, W/2, 0.001 * dt);
+    ring.y = lerp(ring.y, H/2, 0.001 * dt);
+    // Boundary bounce
+    const margin = ring.radius + 20;
+    if(ring.x < margin){ ring.vx += (margin - ring.x) * 0.3; }
+    if(ring.x > W - margin){ ring.vx -= (ring.x - (W-margin)) * 0.3; }
+    if(ring.y < margin){ ring.vy += (margin - ring.y) * 0.3; }
+    if(ring.y > H - margin){ ring.vy -= (ring.y - (H-margin)) * 0.3; }
+  }
+
+  ring.radius = lerp(ring.radius, ring.targetRadius, 0.07 * dt);
+  ring.spinSpeed = lerp(ring.spinSpeed, ring.targetSpin, 0.04 * dt);
+  ring.hue = lerp(ring.hue, ring.targetHue, 0.04 * dt);
+  ring.angle += ring.spinSpeed * dt;
+
+  drawBackground(ring.hue);
+  updateParticles(dt);
+  drawParticles();
+  drawRing(ring.x, ring.y, ring.radius, ring.angle, ring.hue, ring.spinSpeed, ring.glowIntensity);
+}
+
+animate();
+
+async function initHands(){
+  if(typeof Hands === 'undefined'){
+    statusEl.textContent = 'LOADING MEDIAPIPE...';
+    setTimeout(initHands, 2000);
+    return;
+  }
+
+  const hands = new Hands({
+    locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}`
+  });
+
+  hands.setOptions({
+    maxNumHands: 2,
+    modelComplexity: 1,
+    minDetectionConfidence: 0.65,
+    minTrackingConfidence: 0.5
+  });
+
+  hands.onResults(r => {
+    handData = r.multiHandLandmarks
+      ? r.multiHandLandmarks.map((lm, i) => ({ landmarks: lm, hand: r.multiHandedness[i] }))
+      : [];
+  });
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }
+    });
+    vid.srcObject = stream;
+
+    if(typeof Camera !== 'undefined'){
+      const cam = new Camera(vid, {
+        onFrame: async () => { await hands.send({ image: vid }); },
+        width: 1280, height: 720
+      });
+      cam.start();
+      statusEl.textContent = 'CAMERA READY — SHOW YOUR HAND';
+    } else {
+      vid.addEventListener('play', function frame(){
+        hands.send({ image: vid }).then(() => {
+          if(vid.readyState >= 2) requestAnimationFrame(frame);
+        });
+      });
+      statusEl.textContent = 'CAMERA READY — SHOW YOUR HAND';
+    }
+  } catch(e){
+    statusEl.textContent = 'CAMERA ERROR: ' + e.message;
+  }
+}
+
+setTimeout(initHands, 500);
+</script>
+</body>
+</html>
